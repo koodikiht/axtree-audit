@@ -3,7 +3,7 @@
 
 # axtree-audit
 
-[![CI](https://github.com/koodikiht/axtree-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/koodikiht/axtree-audit/actions/workflows/ci.yml) [![SLSA Build Level 3](https://img.shields.io/badge/SLSA-Build%20Level%203-brightgreen)](https://github.com/koodikiht/axtree-audit/attestations) [![REUSE status](https://api.reuse.software/badge/github.com/koodikiht/axtree-audit)](https://api.reuse.software/info/github.com/koodikiht/axtree-audit) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/koodikiht/axtree-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/koodikiht/axtree-audit/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/axtree-audit)](https://www.npmjs.com/package/axtree-audit) [![SLSA Build Level 3](https://img.shields.io/badge/SLSA-Build%20Level%203-brightgreen)](https://github.com/koodikiht/axtree-audit/attestations) [![REUSE status](https://api.reuse.software/badge/github.com/koodikiht/axtree-audit)](https://api.reuse.software/info/github.com/koodikiht/axtree-audit) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Out-of-band Chrome DevTools Protocol (`CDP`) accessibility tree (`AXTree`) and pre-consent network verifier. Emits `W3C EARL 1.0 JSON-LD` and `SARIF v2.1.0`.
 
@@ -53,7 +53,7 @@ Run `axtree-audit` in CI against a live preview URL or an offline snapshot (when
 
 Add `security-events: write` to the job permissions when `upload-sarif` is enabled.
 
-## Rules (`v0.2.0`)
+## Rules (`v0.2.1`)
 
 `src/axtree.ts` reduces raw CDP `AXNode` graphs by collapsing ignored wrappers (`generic`, `none`, `presentation`, `InlineTextBox`) while preserving landmarks alongside headings and interactive controls:
 
