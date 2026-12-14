@@ -31,3 +31,21 @@ jobs:
             echo "Unexpected runtime dependencies found"
             exit 1
           fi
+      - name: Prepare synthetic snapshot fixture
+        run: |
+          mkdir -p /tmp/ax-action-test
+          cat > /tmp/ax-action-test/snapshot.json <<'EOF'
+          {"url":"https://example.org/app","nodes":[{"nodeId":"1","role":{"type":"role","value":"RootWebArea"},"childIds":["2"]},{"nodeId":"2","role":{"type":"role","value":"main"},"name":{"type":"computedString","value":"Main"}}]}
+          EOF
+      - name: Smoke-test composite GitHub Action
+        id: action-smoke
+        uses: ./
+        with:
+          snapshot: /tmp/ax-action-test/snapshot.json
+          format: sarif
+          output: /tmp/ax-action-test/report.sarif
+          fail-on: high
+      - name: Validate Action SARIF output
+        run: |
+          test -f /tmp/ax-action-test/report.sarif
+          jq -e '.version == "2.1.0" and (.runs[0].tool.driver.name == "axtree-audit")' /tmp/ax-action-test/report.sarif >/dev/null

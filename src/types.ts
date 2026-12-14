@@ -1,7 +1,13 @@
-// SPDX-FileCopyrightText: 2026 Mark (malfunctionAI) / KoodiKiht
 // SPDX-License-Identifier: MIT
 
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+
+export type FindingBasis =
+  | "wcag-a"
+  | "wcag-a-heuristic"
+  | "best-practice"
+  | "eprivacy-indicator"
+  | "hardening";
 
 export interface AXValue {
   type: string;
@@ -51,6 +57,7 @@ export interface NetworkEntry {
 export interface AuditFinding {
   ruleId: string;
   wcagCriterion?: string;
+  basis?: FindingBasis;
   category: "accessibility" | "privacy";
   severity: Severity;
   message: string;
@@ -58,6 +65,7 @@ export interface AuditFinding {
   backendDOMNodeId?: number;
   selector?: string;
   targetUrl?: string;
+  resourceType?: string;
 }
 
 export interface AXAuditReport {
@@ -69,5 +77,6 @@ export interface AXAuditReport {
   landmarks: string[];
   tree: SemanticNode[];
   thirdPartyHosts: string[];
+  networkInspected?: boolean;
   findings: AuditFinding[];
 }

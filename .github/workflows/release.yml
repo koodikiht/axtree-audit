@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mark (malfunctionAI) / KoodiKiht
 # SPDX-License-Identifier: MIT
 
-name: Release & SLSA Provenance
+name: Release and SLSA Provenance
 
 on:
   push:
@@ -22,16 +22,32 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.2.15
       - name: Run test suite
         run: bun test
+      - name: Build npm bundle
+        run: |
+          bun run build:npm
+          test "$(head -n 1 dist/cli.js)" = "#!/usr/bin/env node"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+      - name: Smoke-test npm bundle on Node.js
+        run: |
+          node dist/cli.js --version
+          node dist/cli.js --help >/dev/null
+      - name: Publish to npm with provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public
       - name: Compile standalone binaries
         run: |
           mkdir -p dist
-          bun build --compile --target=bun-linux-x64 src/cli.ts --outfile dist/axtree-audit-linux-x64
-          bun build --compile --target=bun-linux-arm64 src/cli.ts --outfile dist/axtree-audit-linux-arm64
-          bun build --compile --target=bun-darwin-arm64 src/cli.ts --outfile dist/axtree-audit-darwin-arm64
-          bun build --compile --target=bun-darwin-x64 src/cli.ts --outfile dist/axtree-audit-darwin-x64
+          bun build --compile --target=bun-linux-x64 src/bin.ts --outfile dist/axtree-audit-linux-x64
+          bun build --compile --target=bun-linux-arm64 src/bin.ts --outfile dist/axtree-audit-linux-arm64
+          bun build --compile --target=bun-darwin-arm64 src/bin.ts --outfile dist/axtree-audit-darwin-arm64
+          bun build --compile --target=bun-darwin-x64 src/bin.ts --outfile dist/axtree-audit-darwin-x64
           cd dist && sha256sum axtree-audit-* > SHA256SUMS
       - name: Generate SLSA Build Level 3 provenance attestation
         uses: actions/attest-build-provenance@v1
@@ -46,4 +62,4 @@ jobs:
           for rid in $(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select(.draft == true or .tag_name == "'"${GITHUB_REF_NAME}"'") | .id'); do
             gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rid}"
           done
-          gh release create "${GITHUB_REF_NAME}" --verify-tag --title "${GITHUB_REF_NAME}" --notes-file /tmp/notes.md dist/*
+          gh release create "${GITHUB_REF_NAME}" --verify-tag --title "${GITHUB_REF_NAME}" --notes-file /tmp/notes.md dist/axtree-audit-* dist/SHA256SUMS

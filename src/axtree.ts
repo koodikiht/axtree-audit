@@ -1,4 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Mark (malfunctionAI) / KoodiKiht
 // SPDX-License-Identifier: MIT
 
 import type { AuditFinding, RawAXNode, SemanticNode } from "./types.ts";
@@ -83,20 +82,19 @@ export function buildSemanticAXTree(rawNodes: RawAXNode[]): {
       childNodes.push(...toSemantic(cid, visited));
     }
 
-    // Check if an ignored/aria-hidden container still holds focusable children (WCAG 4.1.2 / 2.4.3 trap)
     if (raw.ignored && focusable && !disabled) {
       findings.push({
         ruleId: "WCAG-4.1.2-FOCUS-HIDDEN",
         wcagCriterion: "4.1.2",
+        basis: "wcag-a",
         category: "accessibility",
         severity: "HIGH",
-        message: `Focusable element (role=${role}) is marked ignored in the Accessibility Tree, creating a keyboard focus trap invisible to screen readers`,
+        message: `Focusable element (role=${role}) is exposed to keyboard navigation but marked ignored in the Accessibility Tree`,
         nodeId: raw.nodeId,
         backendDOMNodeId: raw.backendDOMNodeId,
       });
     }
 
-    // Collapse purely structural generic/ignored wrappers while preserving semantic descendants
     const isStructuralWrapper =
       raw.ignored ||
       ((role === "generic" || role === "none" || role === "presentation" || role === "InlineTextBox") &&
@@ -119,6 +117,7 @@ export function buildSemanticAXTree(rawNodes: RawAXNode[]): {
         findings.push({
           ruleId: "WCAG-4.1.2-NAME",
           wcagCriterion: "4.1.2",
+          basis: "wcag-a",
           category: "accessibility",
           severity: "CRITICAL",
           message: `Interactive control with role '${role}' has an empty accessible name in the computed AXTree`,
@@ -129,6 +128,7 @@ export function buildSemanticAXTree(rawNodes: RawAXNode[]): {
         findings.push({
           ruleId: "WCAG-2.4.4-LINK",
           wcagCriterion: "2.4.4",
+          basis: "wcag-a-heuristic",
           category: "accessibility",
           severity: "MEDIUM",
           message: `Link has non-descriptive accessible name '${name}' out of context`,
@@ -142,6 +142,7 @@ export function buildSemanticAXTree(rawNodes: RawAXNode[]): {
       findings.push({
         ruleId: "WCAG-1.1.1-IMG",
         wcagCriterion: "1.1.1",
+        basis: "wcag-a",
         category: "accessibility",
         severity: "HIGH",
         message: "Non-decorative image node is exposed in the AXTree without an accessible text alternative",
@@ -154,7 +155,7 @@ export function buildSemanticAXTree(rawNodes: RawAXNode[]): {
       if (lastHeadingLevel > 0 && level > lastHeadingLevel + 1) {
         findings.push({
           ruleId: "WCAG-1.3.1-HEADING-ORDER",
-          wcagCriterion: "1.3.1",
+          basis: "best-practice",
           category: "accessibility",
           severity: "LOW",
           message: `Skipped heading hierarchy level from h${lastHeadingLevel} to h${level} ('${name}')`,
@@ -198,7 +199,7 @@ export function buildSemanticAXTree(rawNodes: RawAXNode[]): {
   if (semanticNodeCount > 0 && !landmarks.includes("main")) {
     findings.push({
       ruleId: "WCAG-1.3.1-LANDMARK",
-      wcagCriterion: "1.3.1",
+      basis: "best-practice",
       category: "accessibility",
       severity: "MEDIUM",
       message: "Document AXTree does not expose a 'main' landmark region for assistive navigation",

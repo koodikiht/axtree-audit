@@ -1,4 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Mark (malfunctionAI) / KoodiKiht
 // SPDX-License-Identifier: MIT
 
 import type { NetworkEntry, RawAXNode } from "./types.ts";
@@ -9,6 +8,21 @@ interface CDPTargetInfo {
   title: string;
   url: string;
   webSocketDebuggerUrl?: string;
+}
+
+function compactAttrUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      const path = `${u.pathname}${u.search}`;
+      const compact = path && path !== "/" ? path : u.host;
+      return compact.length > 42 ? `${compact.slice(0, 39)}...` : compact;
+    } catch {
+      return trimmed.slice(0, 42);
+    }
+  }
+  return trimmed.length > 42 ? `${trimmed.slice(0, 39)}...` : trimmed;
 }
 
 export async function fetchLiveCDPAXTree(
@@ -66,10 +80,13 @@ export async function fetchLiveCDPAXTree(
   }>((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
     const networkMap = new Map<string, NetworkEntry>();
+    const networkMeta = new Map<string, { frameId?: string; loaderId?: string }>();
     const selectors: Record<number, string> = {};
     let resolvedNodes: RawAXNode[] = [];
     let pendingDesc = 0;
     let treeReceived = false;
+    let mainFrameId: string | undefined;
+    let mainLoaderId: string | undefined;
 
     const timer = setTimeout(() => {
       ws.close();
@@ -118,6 +135,8 @@ export async function fetchLiveCDPAXTree(
           method?: string;
           params?: Record<string, unknown>;
           result?: {
+            frameId?: string;
+            loaderId?: string;
             nodes?: RawAXNode[];
             node?: {
               nodeName?: string;
@@ -128,11 +147,32 @@ export async function fetchLiveCDPAXTree(
           error?: { message?: string };
         };
 
+        if (msg.id === 11 && msg.result) {
+          if (msg.result.frameId) mainFrameId = msg.result.frameId;
+          if (msg.result.loaderId) mainLoaderId = msg.result.loaderId;
+          if (mainFrameId && mainLoaderId) {
+            for (const [reqId, meta] of networkMeta.entries()) {
+              if (meta.frameId === mainFrameId && meta.loaderId && meta.loaderId !== mainLoaderId) {
+                networkMap.delete(reqId);
+                networkMeta.delete(reqId);
+              }
+            }
+          }
+          return;
+        }
+
         if (msg.method === "Page.frameNavigated" && msg.params) {
-          const frame = msg.params.frame as { parentId?: string } | undefined;
-          if (!frame?.parentId && !navCleared) {
-            if (navigateUrl) networkMap.clear();
-            navCleared = true;
+          const frame = msg.params.frame as { id?: string; parentId?: string; loaderId?: string } | undefined;
+          if (!frame?.parentId) {
+            if (frame?.id) mainFrameId = frame.id;
+            if (frame?.loaderId) mainLoaderId = frame.loaderId;
+            if (!navCleared) {
+              if (navigateUrl) {
+                networkMap.clear();
+                networkMeta.clear();
+              }
+              navCleared = true;
+            }
           }
           return;
         }
@@ -141,9 +181,24 @@ export async function fetchLiveCDPAXTree(
           const reqId = String(msg.params.requestId ?? "");
           const req = msg.params.request as { url?: string; method?: string } | undefined;
           const resType = String(msg.params.type ?? "Other");
+          const frameId = typeof msg.params.frameId === "string" ? msg.params.frameId : undefined;
+          const loaderId = typeof msg.params.loaderId === "string" ? msg.params.loaderId : undefined;
           if (resType === "Document" && !navCleared && navigateUrl && req?.url?.startsWith("http")) {
             networkMap.clear();
+            networkMeta.clear();
+            if (frameId) mainFrameId = frameId;
+            if (loaderId) mainLoaderId = loaderId;
             navCleared = true;
+          }
+          if (
+            navigateUrl &&
+            mainFrameId &&
+            mainLoaderId &&
+            frameId === mainFrameId &&
+            loaderId &&
+            loaderId !== mainLoaderId
+          ) {
+            return;
           }
           if (req?.url) {
             networkMap.set(reqId, {
@@ -151,6 +206,7 @@ export async function fetchLiveCDPAXTree(
               method: req.method ?? "GET",
               resourceType: resType,
             });
+            networkMeta.set(reqId, { frameId, loaderId });
           }
           return;
         }
@@ -161,6 +217,18 @@ export async function fetchLiveCDPAXTree(
             | { url?: string; headers?: Record<string, string> }
             | undefined;
           const resType = String(msg.params.type ?? "Other");
+          const frameId = typeof msg.params.frameId === "string" ? msg.params.frameId : undefined;
+          const loaderId = typeof msg.params.loaderId === "string" ? msg.params.loaderId : undefined;
+          if (
+            navigateUrl &&
+            mainFrameId &&
+            mainLoaderId &&
+            frameId === mainFrameId &&
+            loaderId &&
+            loaderId !== mainLoaderId
+          ) {
+            return;
+          }
           const existing = networkMap.get(reqId);
           if (existing && resp?.headers) {
             existing.responseHeaders = resp.headers;
@@ -170,6 +238,7 @@ export async function fetchLiveCDPAXTree(
               resourceType: resType,
               responseHeaders: resp.headers,
             });
+            networkMeta.set(reqId, { frameId, loaderId });
           }
           return;
         }
@@ -194,23 +263,32 @@ export async function fetchLiveCDPAXTree(
           treeReceived = true;
           resolvedNodes = msg.result?.nodes ?? [];
 
-          // Collect unique backendDOMNodeIds for interactive / image / ignored-focusable candidates
           const candidateIds = new Set<number>();
+          const secondaryIds = new Set<number>();
           for (const n of resolvedNodes) {
             if (n.backendDOMNodeId) {
               const r = String(n.role?.value ?? "").toLowerCase();
               const name = String(n.name?.value ?? "").trim();
-              if (
+              const isPrimary =
                 (!name && (r === "button" || r === "link" || r === "textbox" || r === "searchbox" || r === "combobox" || r === "checkbox" || r === "radio" || r === "switch" || r === "slider" || r === "menuitem" || r === "tab" || r === "image" || r === "img")) ||
-                (n.ignored && r !== "generic" && r !== "none" && r !== "inlinetextbox") ||
-                (r === "link" && (name.toLowerCase() === "click here" || name.toLowerCase() === "here" || name.toLowerCase() === "read more" || name.toLowerCase() === "more" || name.toLowerCase() === "link" || name.toLowerCase() === "learn more")) ||
-                r === "heading"
-              ) {
+                (r === "link" && (name.toLowerCase() === "click here" || name.toLowerCase() === "here" || name.toLowerCase() === "read more" || name.toLowerCase() === "more" || name.toLowerCase() === "link" || name.toLowerCase() === "learn more"));
+              if (isPrimary) {
                 if (candidateIds.size < 200) {
                   candidateIds.add(n.backendDOMNodeId);
                 }
+              } else if (
+                (n.ignored && r !== "generic" && r !== "none" && r !== "inlinetextbox") ||
+                r === "heading"
+              ) {
+                if (secondaryIds.size < 100) {
+                  secondaryIds.add(n.backendDOMNodeId);
+                }
               }
             }
+          }
+          for (const bid of secondaryIds) {
+            if (candidateIds.size >= 200) break;
+            candidateIds.add(bid);
           }
 
           if (candidateIds.size === 0) {
@@ -247,8 +325,8 @@ export async function fetchLiveCDPAXTree(
               const v = attrs[i + 1] ?? "";
               if (k === "id") idVal = v;
               else if (k === "class") clsVal = v.trim().split(/\s+/).slice(0, 2).join(".");
-              else if (k === "href") hrefVal = v.slice(0, 45);
-              else if (k === "src") srcVal = v.slice(0, 45);
+              else if (k === "href") hrefVal = compactAttrUrl(v);
+              else if (k === "src") srcVal = compactAttrUrl(v);
               else if (k === "aria-label") ariaLabel = v.slice(0, 30);
             }
             let sel = tag;

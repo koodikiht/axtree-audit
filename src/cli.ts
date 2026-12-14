@@ -1,14 +1,15 @@
 #!/usr/bin/env bun
-// SPDX-FileCopyrightText: 2026 Mark (malfunctionAI) / KoodiKiht
 // SPDX-License-Identifier: MIT
 
-import { readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildSemanticAXTree } from "./axtree.ts";
 import { fetchLiveCDPAXTree } from "./cdp.ts";
 import { inspectNetworkPrivacy } from "./privacy.ts";
 import { formatSarif, formatTextSummary, formatW3CEarl } from "./reporters.ts";
-import type { AXAuditReport, NetworkEntry, RawAXNode } from "./types.ts";
+import type { AuditFinding, AXAuditReport, NetworkEntry, RawAXNode } from "./types.ts";
+import { VERSION } from "./version.ts";
 
 export interface SnapshotInput {
   url?: string;
@@ -40,38 +41,59 @@ export function auditAXSnapshot(input: SnapshotInput, fallbackTarget = "snapshot
     landmarks: axRes.landmarks,
     tree: axRes.roots,
     thirdPartyHosts: netRes.thirdPartyHosts,
+    networkInspected: Boolean(input.network && input.network.length > 0),
     findings: allFindings,
   };
 }
 
+const SEVERITY_RANK: Record<string, number> = {
+  CRITICAL: 4,
+  HIGH: 3,
+  MEDIUM: 2,
+  LOW: 1,
+  INFO: 0,
+};
+
+export function shouldFailForSeverity(findings: AuditFinding[], threshold: string): boolean {
+  const key = threshold.trim().toUpperCase();
+  if (!key || key === "NONE") return false;
+  const minRank = SEVERITY_RANK[key];
+  if (minRank === undefined) {
+    throw new Error(`Invalid --fail-on severity threshold: ${threshold}`);
+  }
+  return findings.some((f) => (SEVERITY_RANK[f.severity] ?? 0) >= minRank);
+}
+
 function printUsage(): void {
-  console.log(`axtree-audit v0.1.1 - Out-of-band CDP Accessibility Tree (WCAG 2.2) & privacy verifier
+  console.log(`axtree-audit v${VERSION} - Out-of-band CDP Accessibility Tree (WCAG 2.2) & privacy verifier
 
 Usage:
-  axtree-audit scan <snapshot.json> [--format text|json|sarif|earl] [--no-tree] [--fail-on-high]
-  axtree-audit live [--url <https://...>] [--cdp http://127.0.0.1:9222] [--format text|json|sarif|earl] [--no-tree] [--fail-on-high]
-  axtree-audit --live <https://...> [--cdp http://127.0.0.1:9222] [--format text|json|sarif|earl]
+  axtree-audit scan <snapshot.json> [--format text|json|sarif|earl] [--output <file>] [--no-tree] [--fail-on critical|high|medium|low|none] [--fail-on-high]
+  axtree-audit live [--url <https://...>] [--cdp http://127.0.0.1:9222] [--format text|json|sarif|earl] [--output <file>] [--no-tree] [--fail-on critical|high|medium|low|none] [--fail-on-high]
+  axtree-audit --live <https://...> [--cdp http://127.0.0.1:9222] [--format text|json|sarif|earl] [--output <file>]
+  axtree-audit --version
   axtree-audit --help
 `);
 }
 
-const isMain =
-  import.meta.main ??
-  Boolean(process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href);
-
-if (isMain) {
-  const args = process.argv.slice(2);
+export async function runCli(args: string[]): Promise<number> {
+  if (args.includes("--version") || args.includes("-v")) {
+    console.log(`axtree-audit ${VERSION}`);
+    return 0;
+  }
   if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
     printUsage();
-    process.exit(0);
+    return 0;
   }
 
   let cmd = args[0];
   let format = "text";
   let cdpUrl = "http://127.0.0.1:9222";
   let navUrl: string | undefined;
-  let showTree = true;
-  let failOnHigh = false;
+  let showTree = false;
+  let showAll = false;
+  let outputPath: string | undefined;
+  let failOn = "none";
   let snapshotPath: string | undefined;
 
   if (cmd === "scan") {
@@ -93,10 +115,18 @@ if (isMain) {
     } else if ((args[i] === "--url" || args[i] === "--live") && args[i + 1]) {
       navUrl = args[++i];
       cmd = "live";
+    } else if ((args[i] === "--output" || args[i] === "-o") && args[i + 1]) {
+      outputPath = args[++i];
+    } else if (args[i] === "--tree") {
+      showTree = true;
+    } else if (args[i] === "--all") {
+      showAll = true;
     } else if (args[i] === "--no-tree") {
       showTree = false;
+    } else if (args[i] === "--fail-on" && args[i + 1]) {
+      failOn = args[++i];
     } else if (args[i] === "--fail-on-high") {
-      failOnHigh = true;
+      failOn = "high";
     }
   }
 
@@ -119,23 +149,41 @@ if (isMain) {
     );
   } else {
     printUsage();
-    throw process.exit(1);
+    return 1;
   }
 
+  const colorTty =
+    !outputPath &&
+    Boolean(process.stdout?.isTTY) &&
+    (process.env.NO_COLOR ?? "") === "" &&
+    process.env.TERM !== "dumb";
+
+  let serialized: string;
   if (format === "sarif") {
-    console.log(formatSarif(report));
+    serialized = formatSarif(report);
   } else if (format === "earl") {
-    console.log(formatW3CEarl(report));
+    serialized = formatW3CEarl(report);
   } else if (format === "json") {
-    console.log(JSON.stringify(report, null, 2));
+    serialized = JSON.stringify(report, null, 2);
   } else {
-    console.log(formatTextSummary(report, showTree));
+    serialized = formatTextSummary(report, showTree, { color: colorTty, all: showAll, failOn });
   }
 
-  if (
-    failOnHigh &&
-    report.findings.some((f) => f.severity === "CRITICAL" || f.severity === "HIGH")
-  ) {
-    process.exit(2);
+  if (outputPath) {
+    mkdirSync(dirname(outputPath), { recursive: true });
+    writeFileSync(outputPath, `${serialized}\n`, "utf8");
+  } else {
+    console.log(serialized);
   }
+
+  return shouldFailForSeverity(report.findings, failOn) ? 2 : 0;
+}
+
+const isMain =
+  import.meta.main ??
+  Boolean(process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href);
+
+if (isMain) {
+  const code = await runCli(process.argv.slice(2));
+  process.exit(code);
 }
