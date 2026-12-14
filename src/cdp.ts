@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { buildSemanticAXTree } from "./axtree.ts";
 import type { NetworkEntry, RawAXNode } from "./types.ts";
 
 interface CDPTargetInfo {
@@ -33,6 +34,7 @@ export async function fetchLiveCDPAXTree(
   nodes: RawAXNode[];
   network: NetworkEntry[];
   selectors: Record<number, string>;
+  httpStatus?: number;
 }> {
   let wsUrl = "";
   let initialTargetUrl = "about:blank";
@@ -77,6 +79,7 @@ export async function fetchLiveCDPAXTree(
     nodes: RawAXNode[];
     network: NetworkEntry[];
     selectors: Record<number, string>;
+    httpStatus?: number;
   }>((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
     const networkMap = new Map<string, NetworkEntry>();
@@ -87,8 +90,16 @@ export async function fetchLiveCDPAXTree(
     let treeReceived = false;
     let mainFrameId: string | undefined;
     let mainLoaderId: string | undefined;
+    let mainHttpStatus: number | undefined;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function clearTimers() {
+      clearTimeout(timer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+    }
 
     const timer = setTimeout(() => {
+      clearTimers();
       ws.close();
       if (treeReceived) {
         resolve({
@@ -96,6 +107,7 @@ export async function fetchLiveCDPAXTree(
           nodes: resolvedNodes,
           network: Array.from(networkMap.values()),
           selectors,
+          httpStatus: mainHttpStatus,
         });
       } else {
         reject(new Error(`CDP WebSocket timeout after 22000ms (${wsUrl})`));
@@ -103,14 +115,32 @@ export async function fetchLiveCDPAXTree(
     }, 22000);
 
     function finish() {
-      clearTimeout(timer);
+      clearTimers();
       ws.close();
       resolve({
         pageUrl: navigateUrl ?? initialTargetUrl,
         nodes: resolvedNodes,
         network: Array.from(networkMap.values()),
         selectors,
+        httpStatus: mainHttpStatus,
       });
+    }
+
+    function requestFullTree(stopLoading = false) {
+      if (requestedTree) return;
+      requestedTree = true;
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (stopLoading) {
+        ws.send(JSON.stringify({ id: 12, method: "Page.stopLoading", params: {} }));
+        setTimeout(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ id: 2, method: "Accessibility.getFullAXTree", params: {} }));
+          }
+        }, 250);
+      } else {
+        ws.send(JSON.stringify({ id: 2, method: "Accessibility.getFullAXTree", params: {} }));
+      }
     }
 
     ws.addEventListener("open", () => {
@@ -120,6 +150,7 @@ export async function fetchLiveCDPAXTree(
       if (navigateUrl) {
         ws.send(JSON.stringify({ id: 10, method: "Page.enable", params: {} }));
         ws.send(JSON.stringify({ id: 11, method: "Page.navigate", params: { url: navigateUrl } }));
+        fallbackTimer = setTimeout(() => requestFullTree(true), 14000);
       } else {
         ws.send(JSON.stringify({ id: 2, method: "Accessibility.getFullAXTree", params: {} }));
       }
@@ -214,7 +245,7 @@ export async function fetchLiveCDPAXTree(
         if (msg.method === "Network.responseReceived" && msg.params) {
           const reqId = String(msg.params.requestId ?? "");
           const resp = msg.params.response as
-            | { url?: string; headers?: Record<string, string> }
+            | { url?: string; status?: number; headers?: Record<string, string> }
             | undefined;
           const resType = String(msg.params.type ?? "Other");
           const frameId = typeof msg.params.frameId === "string" ? msg.params.frameId : undefined;
@@ -228,6 +259,13 @@ export async function fetchLiveCDPAXTree(
             loaderId !== mainLoaderId
           ) {
             return;
+          }
+          if (
+            resType === "Document" &&
+            typeof resp?.status === "number" &&
+            (!mainFrameId || !frameId || frameId === mainFrameId)
+          ) {
+            mainHttpStatus = resp.status;
           }
           const existing = networkMap.get(reqId);
           if (existing && resp?.headers) {
@@ -243,19 +281,21 @@ export async function fetchLiveCDPAXTree(
           return;
         }
 
+        if (navigateUrl && !requestedTree && msg.method === "Page.domContentEventFired") {
+          if (fallbackTimer) clearTimeout(fallbackTimer);
+          fallbackTimer = setTimeout(() => requestFullTree(true), 10000);
+          return;
+        }
+
         if (navigateUrl && !requestedTree && msg.method === "Page.loadEventFired") {
-          requestedTree = true;
-          setTimeout(() => {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ id: 2, method: "Accessibility.getFullAXTree", params: {} }));
-            }
-          }, 2200);
+          if (fallbackTimer) clearTimeout(fallbackTimer);
+          fallbackTimer = setTimeout(() => requestFullTree(false), 2200);
           return;
         }
 
         if (msg.id === 2) {
           if (msg.error) {
-            clearTimeout(timer);
+            clearTimers();
             ws.close();
             reject(new Error(`CDP Accessibility.getFullAXTree error: ${msg.error.message}`));
             return;
@@ -263,32 +303,12 @@ export async function fetchLiveCDPAXTree(
           treeReceived = true;
           resolvedNodes = msg.result?.nodes ?? [];
 
+          const axPreview = buildSemanticAXTree(resolvedNodes);
           const candidateIds = new Set<number>();
-          const secondaryIds = new Set<number>();
-          for (const n of resolvedNodes) {
-            if (n.backendDOMNodeId) {
-              const r = String(n.role?.value ?? "").toLowerCase();
-              const name = String(n.name?.value ?? "").trim();
-              const isPrimary =
-                (!name && (r === "button" || r === "link" || r === "textbox" || r === "searchbox" || r === "combobox" || r === "checkbox" || r === "radio" || r === "switch" || r === "slider" || r === "menuitem" || r === "tab" || r === "image" || r === "img")) ||
-                (r === "link" && (name.toLowerCase() === "click here" || name.toLowerCase() === "here" || name.toLowerCase() === "read more" || name.toLowerCase() === "more" || name.toLowerCase() === "link" || name.toLowerCase() === "learn more"));
-              if (isPrimary) {
-                if (candidateIds.size < 200) {
-                  candidateIds.add(n.backendDOMNodeId);
-                }
-              } else if (
-                (n.ignored && r !== "generic" && r !== "none" && r !== "inlinetextbox") ||
-                r === "heading"
-              ) {
-                if (secondaryIds.size < 100) {
-                  secondaryIds.add(n.backendDOMNodeId);
-                }
-              }
+          for (const f of axPreview.findings) {
+            if (f.backendDOMNodeId && candidateIds.size < 500) {
+              candidateIds.add(f.backendDOMNodeId);
             }
-          }
-          for (const bid of secondaryIds) {
-            if (candidateIds.size >= 200) break;
-            candidateIds.add(bid);
           }
 
           if (candidateIds.size === 0) {
@@ -343,14 +363,14 @@ export async function fetchLiveCDPAXTree(
           }
         }
       } catch (err) {
-        clearTimeout(timer);
+        clearTimers();
         ws.close();
         reject(err);
       }
     });
 
     ws.addEventListener("error", (err) => {
-      clearTimeout(timer);
+      clearTimers();
       reject(new Error(`CDP WebSocket connection error: ${String(err)}`));
     });
   });

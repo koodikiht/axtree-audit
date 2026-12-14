@@ -42,7 +42,7 @@ Run `axtree-audit` in CI against a live preview URL or an offline snapshot (when
 
 ```yaml
 - name: Audit accessibility and pre-consent privacy
-  uses: koodikiht/axtree-audit@v0.2.0
+  uses: koodikiht/axtree-audit@v0.2.1
   with:
     url: https://staging.example.org
     format: sarif

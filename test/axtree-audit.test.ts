@@ -344,5 +344,27 @@ describe("axtree-audit v0.1.0 core verification", () => {
     const out = formatTextSummary(cleanReport, false, { color: false });
     expect(out).toContain("CSP: ok | 3rd-party: 0 hosts");
     expect(out).toContain("No accessibility or privacy issues found.");
+
+    const wafReport = auditAXSnapshot({
+      url: "https://blocked.example.eu/",
+      httpStatus: 403,
+      nodes: [
+        {
+          nodeId: "1",
+          role: { type: "role", value: "RootWebArea" },
+          name: { type: "computedString", value: "Just a moment..." },
+        },
+      ],
+      network: [
+        {
+          url: "https://blocked.example.eu/",
+          resourceType: "Document",
+          responseHeaders: { "content-security-policy": "default-src 'self'" },
+        },
+      ],
+    });
+    expect(formatTextSummary(wafReport, false, { color: false })).toContain(
+      "Warning: HTTP 403 returned (possible WAF/bot challenge, 1 nodes rendered)",
+    );
   });
 });

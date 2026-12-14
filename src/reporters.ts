@@ -415,6 +415,24 @@ export function formatTextSummary(
     `${report.semanticNodeCount.toLocaleString("en-US")} nodes (${report.interactiveCount} interactive) | <main>: ${mainStatus} | CSP: ${cspStatus} | 3rd-party: ${thirdPartyPart}`,
   );
 
+  if (report.httpStatus !== undefined && report.httpStatus >= 400) {
+    lines.push(
+      paint(
+        `Warning: HTTP ${report.httpStatus} returned (possible WAF/bot challenge, ${report.semanticNodeCount} nodes rendered)`,
+        "33",
+        color,
+      ),
+    );
+  } else if (report.networkInspected && report.semanticNodeCount > 0 && report.semanticNodeCount <= 5) {
+    lines.push(
+      paint(
+        `Warning: only ${report.semanticNodeCount} semantic node(s) rendered (possible WAF/bot challenge or empty SPA shell)`,
+        "33",
+        color,
+      ),
+    );
+  }
+
   if (report.findings.length === 0) {
     lines.push("");
     lines.push(paint("No accessibility or privacy issues found.", "32", color));

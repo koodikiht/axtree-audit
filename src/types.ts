@@ -78,5 +78,6 @@ export interface AXAuditReport {
   tree: SemanticNode[];
   thirdPartyHosts: string[];
   networkInspected?: boolean;
+  httpStatus?: number;
   findings: AuditFinding[];
 }

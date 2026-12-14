@@ -16,6 +16,7 @@ export interface SnapshotInput {
   nodes: RawAXNode[];
   network?: NetworkEntry[];
   selectors?: Record<number, string>;
+  httpStatus?: number;
 }
 
 export function auditAXSnapshot(input: SnapshotInput, fallbackTarget = "snapshot.json"): AXAuditReport {
@@ -42,6 +43,7 @@ export function auditAXSnapshot(input: SnapshotInput, fallbackTarget = "snapshot
     tree: axRes.roots,
     thirdPartyHosts: netRes.thirdPartyHosts,
     networkInspected: Boolean(input.network && input.network.length > 0),
+    ...(input.httpStatus !== undefined ? { httpStatus: input.httpStatus } : {}),
     findings: allFindings,
   };
 }
@@ -144,6 +146,7 @@ export async function runCli(args: string[]): Promise<number> {
         nodes: live.nodes,
         network: live.network,
         selectors: live.selectors,
+        httpStatus: live.httpStatus,
       },
       live.pageUrl,
     );
